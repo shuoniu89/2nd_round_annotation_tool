@@ -82,9 +82,12 @@ class AnnotationWorkflowTests(TestCase):
         response = self.action("review_ai", 3, ai_reviews={"E": "rejected", "G": "rejected"})
         self.assertEqual(response.json()["annotation"]["ai_reviews"], {"E": "rejected", "G": "agreed"})
         self.assertTrue(response.json()["workbook_synced"])
-        response = self.action("complete", 4)
+        self.assertEqual(self.action("complete", 4).status_code, 400)  # F (missed by the AI) needs step 3
+        self.assertEqual(self.action("start_missed", 4).json()["annotation"]["stage"], "missed")
+        self.action("review_missed", 5, missed_reviews={"F": "confirmed"})
+        response = self.action("complete", 6)
         self.assertEqual(response.json()["annotation"]["stage"], "complete")
-        self.assertEqual(ActionLog.objects.count(), 5)
+        self.assertEqual(ActionLog.objects.count(), 7)
         workbook = load_workbook(self.output)
         self.assertEqual(workbook.sheetnames, ["Final annotations", "AI corrections", "Before AI reveal", "Interaction log"])
         [final] = self.rows(workbook, "Final annotations")
@@ -95,11 +98,11 @@ class AnnotationWorkflowTests(TestCase):
         [correction] = self.rows(workbook, "AI corrections")
         self.assertEqual(correction["RQ1_GPT:Code E"], "rejected")
         self.assertEqual(correction["RQ1_GPT:Code G"], "agreed")
-        self.assertEqual(correction["RQ1_GPT:Code F"], "missed")  # rater yes, AI no
+        self.assertEqual(correction["RQ1_GPT:Code F"], "missed-confirmed")  # rater yes, AI no, confirmed in step 3
         self.assertIsNone(correction["RQ1_GPT:Code H"])  # neither
         [blind] = self.rows(workbook, "Before AI reveal")
         self.assertEqual((blind["RQ1_GPT:Code F"], blind["RQ1_GPT:Code G"], blind["RQ1_GPT:Code E"]), (1, 1, 0))
-        self.assertEqual(len(self.rows(workbook, "Interaction log")), 5)
+        self.assertEqual(len(self.rows(workbook, "Interaction log")), 7)
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), self.original_hash)
         workbook.close()
 
@@ -167,7 +170,9 @@ class AnnotationWorkflowTests(TestCase):
         self.url = f'/api/records/{Record.objects.get(external_id="post-2").pk}/annotation/'
         self.action("select_codes", 0, selected_codes=["E"])
         self.action("confirm_independent", 1)
-        self.assertEqual(self.action("complete", 2).json()["annotation"]["stage"], "complete")
+        self.action("start_missed", 2)
+        self.action("review_missed", 3, missed_reviews={"E": "dropped"})
+        self.assertEqual(self.action("complete", 4).json()["annotation"]["stage"], "complete")
 
     def test_only_unmatched_ai_codes_need_review(self):
         self.action("select_codes", 0, selected_codes=["E", "G"])
@@ -196,26 +201,32 @@ class AnnotationWorkflowTests(TestCase):
         self.assertEqual(self.action("complete", 2).status_code, 400)  # subtheme E still needs a decision
         response = self.action("review_ai", 2, ai_reviews={"E": "rejected", "AH": "accepted"})
         self.assertEqual(response.json()["annotation"]["ai_reviews"], {"E": "rejected"})
-        self.assertEqual(self.action("complete", 3).json()["annotation"]["stage"], "complete")
+        self.action("start_missed", 3)
+        self.action("review_missed", 4, missed_reviews={"F": "confirmed"})
+        self.assertEqual(self.action("complete", 5).json()["annotation"]["stage"], "complete")
 
     def test_edit_codes_after_reveal_keeps_blind_record(self):
         self.action("select_codes", 0, selected_codes=["F"])
         self.action("confirm_independent", 1)
         self.action("review_ai", 2, ai_reviews={"E": "rejected", "G": "accepted"})
-        self.action("complete", 3)
-        self.assertEqual(self.action("select_codes", 4, selected_codes=["E"]).status_code, 400)
-        response = self.action("edit_codes", 4)
+        self.action("start_missed", 3)
+        self.action("review_missed", 4, missed_reviews={"F": "confirmed"})
+        self.action("complete", 5)
+        self.assertEqual(self.action("select_codes", 6, selected_codes=["E"]).status_code, 400)
+        response = self.action("edit_codes", 6)
         self.assertEqual(response.json()["annotation"]["stage"], "annotate")
         self.assertIsNone(response.json()["annotation"]["completed_at"])
         self.assertEqual(response.json()["ai_codes"], ["E", "G"])  # AI stays revealed while editing
-        self.assertEqual(self.action("review_ai", 5, ai_reviews={"E": "accepted"}).status_code, 400)
-        self.assertEqual(self.action("complete", 5).status_code, 400)
-        self.action("select_codes", 5, selected_codes=["E", "F"])
-        response = self.action("confirm_independent", 6)
+        self.assertEqual(self.action("review_ai", 7, ai_reviews={"E": "accepted"}).status_code, 400)
+        self.assertEqual(self.action("complete", 7).status_code, 400)
+        self.action("select_codes", 7, selected_codes=["E", "F"])
+        response = self.action("confirm_independent", 8)
         # E now matches; the earlier decision on still-unmatched G is kept.
         self.assertEqual(response.json()["annotation"]["ai_reviews"], {"E": "agreed", "G": "accepted"})
         self.assertEqual(response.json()["annotation"]["stage"], "verify")
-        self.assertEqual(self.action("complete", 7).json()["annotation"]["stage"], "complete")
+        # F is still missed by the AI, so its step 3 decision is kept as well.
+        self.assertEqual(response.json()["annotation"]["missed_reviews"], {"F": "confirmed"})
+        self.assertEqual(self.action("complete", 9).json()["annotation"]["stage"], "complete")
         annotation = Annotation.objects.get()
         self.assertEqual(annotation.blind_selected_codes, ["F"])
         self.assertEqual(annotation.selected_codes, ["E", "F"])
@@ -224,6 +235,39 @@ class AnnotationWorkflowTests(TestCase):
         self.assertEqual((final["RQ1_GPT:Code E"], final["RQ1_GPT:Code F"], final["edited_after_ai"]), (1, 1, 1))
         [blind] = self.rows(workbook, "Before AI reveal")
         self.assertEqual((blind["RQ1_GPT:Code E"], blind["RQ1_GPT:Code F"]), (0, 1))
+        workbook.close()
+
+    def test_step_three_reviews_only_rater_subthemes_missed_by_ai(self):
+        # Rater: E (AI also), F (AI no), AH theme (AI no). AI: E, G. Only subtheme F is reviewed in step 3.
+        self.action("select_codes", 0, selected_codes=["E", "F", "AH"])
+        self.action("confirm_independent", 1)
+        self.assertEqual(self.action("start_missed", 2).status_code, 400)  # G still needs a step 2 decision
+        self.assertEqual(self.action("review_missed", 2, missed_reviews={"F": "confirmed"}).status_code, 400)
+        self.action("review_ai", 2, ai_reviews={"G": "rejected"})
+        self.action("start_missed", 3)
+        for payload in ({"E": "confirmed"}, {"AH": "confirmed"}, {"F": "accepted"}, ["F"]):
+            self.assertEqual(self.action("review_missed", 4, missed_reviews=payload).status_code, 400)
+        self.assertEqual(self.action("complete", 4).status_code, 400)
+        response = self.action("review_missed", 4, missed_reviews={"F": "dropped"})
+        self.assertEqual(response.json()["annotation"]["missed_reviews"], {"F": "dropped"})
+        self.assertEqual(self.action("back_to_ai", 5).json()["annotation"]["stage"], "verify")
+        self.action("start_missed", 6)
+        self.assertEqual(self.action("complete", 7).json()["annotation"]["stage"], "complete")
+        workbook = load_workbook(self.output)
+        [final] = self.rows(workbook, "Final annotations")
+        self.assertEqual((final["RQ1_GPT:Code E"], final["RQ1_GPT:Code F"], final["RQ1:Code AH"]), (1, "dropped", 1))
+        [correction] = self.rows(workbook, "AI corrections")
+        self.assertEqual(correction["RQ1_GPT:Code F"], "missed-dropped")
+        workbook.close()
+        # Changing a step 3 decision reopens the post.
+        response = self.action("review_missed", 8, missed_reviews={"F": "confirmed"})
+        self.assertEqual((response.json()["annotation"]["stage"], response.json()["annotation"]["completed_at"]), ("missed", None))
+        workbook = load_workbook(self.output)
+        [final] = self.rows(workbook, "Final annotations")
+        self.assertEqual(final["RQ1_GPT:Code F"], 1)  # confirmed again
+        [correction] = self.rows(workbook, "AI corrections")
+        self.assertEqual(correction["RQ1_GPT:Code F"], "missed-confirmed")
+        self.assertEqual(correction["RQ1:Code AH"], "missed")  # theme codes are not reviewed
         workbook.close()
 
     def test_assigned_rater_sees_only_assigned_posts(self):

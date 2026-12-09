@@ -93,6 +93,7 @@ legend { font-size: .875rem; font-weight: bold; padding: 0; margin-bottom: 4px; 
 .checkbox-label { display: flex; align-items: flex-start; gap: 8px; font-size: .875rem; }
 .form-actions { border-top: 1px solid #ddd; padding-top: 12px; margin-top: 12px; font-size: .875rem; }
 .form-actions > p { margin: 12px 0; }
+.form-actions > button + button { margin-left: 8px; }
 .independent-codes { font-size: .875rem; margin-bottom: 12px; flex: 1; min-width: 0; }
 .your-codes-row { display: flex; align-items: flex-start; gap: 12px; }
 .your-codes-row > button { flex-shrink: 0; font-size: .875rem; }

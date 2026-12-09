@@ -50,10 +50,12 @@ test("account creation, blind coding, autosave, verification, resume, isolation,
   await expect(page.getByRole("heading", { name: "2. Verify AI annotations", exact: true })).toBeVisible();
   const revealed = await (await page.request.get(`/api/records/${record.id}/`)).json();
   expect(revealed.record.ai_codes.length).toBeGreaterThan(0);
-  const complete = page.getByRole("button", { name: "Complete verification", exact: true });
-  await expect(complete).toBeDisabled();
   // AI codes the rater already chose are agreed automatically and have no buttons.
   const mine = ["E", "G", "AI", "AJ"];
+  // Step 3 covers the rater's subthemes that the AI did not mark.
+  const missed = mine.filter(key => byKey(project.codes, key).kind === "detailed" && !revealed.record.ai_codes.includes(key));
+  const finishStep2 = page.getByRole("button", { name: missed.length ? "Continue to step 3" : "Complete verification", exact: true });
+  await expect(finishStep2).toBeDisabled();
   // Only AI subthemes are verified; AI theme codes are not shown.
   const aiSubthemes = revealed.record.ai_codes.filter((key: string) => byKey(project.codes, key).kind === "detailed");
   const agreed = aiSubthemes.filter((key: string) => mine.includes(key));
@@ -70,10 +72,21 @@ test("account creation, blind coding, autosave, verification, resume, isolation,
     await page.getByRole("button", { name: `${index === 0 ? "Reject" : "Accept"} ${byKey(project.codes, key).label}`, exact: true }).click();
   }
   await expect(page.getByRole("status")).toContainText("All changes saved");
-  await expect(complete).toBeEnabled();
+  await expect(finishStep2).toBeEnabled();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: "../test-results/verification-desktop.png", fullPage: true, animations: "disabled" });
-  await complete.click();
+  await finishStep2.click();
+  if (missed.length) {
+    await expect(page.getByRole("heading", { name: "3. Verify your codes the AI did not mark", exact: true })).toBeVisible();
+    const complete = page.getByRole("button", { name: "Complete verification", exact: true });
+    await expect(complete).toBeDisabled();
+    for (const [index, key] of missed.entries()) {
+      await page.getByRole("button", { name: `${index === 0 ? "Drop" : "Confirm"} ${byKey(project.codes, key).label}`, exact: true }).click();
+    }
+    await expect(page.getByRole("status")).toContainText("All changes saved");
+    await page.screenshot({ path: "../test-results/missed-review-desktop.png", fullPage: true, animations: "disabled" });
+    await complete.click();
+  }
   await expect(page.getByRole("heading", { name: "Verification complete", exact: true })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("All changes saved");
   const completed = await (await page.request.get(`/api/records/${record.id}/`)).json();
@@ -81,6 +94,7 @@ test("account creation, blind coding, autosave, verification, resume, isolation,
   expect(completed.annotation.selected_codes).toEqual(["E", "G", "AI", "AJ"]);
   expect(completed.annotation.ai_reviews[toReview[0]]).toBe("rejected");
   for (const key of agreed) expect(completed.annotation.ai_reviews[key]).toBe("agreed");
+  for (const [index, key] of missed.entries()) expect(completed.annotation.missed_reviews[key]).toBe(index === 0 ? "dropped" : "confirmed");
   const download = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download my annotations" }).click();
   const file = await download;

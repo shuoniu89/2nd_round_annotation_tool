@@ -60,6 +60,12 @@ export function AnnotationEditor({ detail, codes, initialWorkbookSynced, onBusy,
   const agreedCodes = aiSelected.filter(c => selected.has(c.key));
   const toReview = aiSelected.filter(c => !selected.has(c.key));
   const reviewed = toReview.filter(c => ["accepted", "rejected"].includes(annotation.ai_reviews[c.key])).length;
+  // Step 3: subthemes the rater chose that the AI did not mark; each is confirmed or dropped.
+  const missedCodes = locked && aiCodes ? ordered.filter(c => c.kind === "detailed" && selected.has(c.key) && !aiCodes.includes(c.key)) : [];
+  // Each step is its own page. A completed post opens on its last page; the rater can flip between pages 2 and 3.
+  const [completePage, setCompletePage] = useState<2 | 3 | null>(null);
+  const page = complete ? (completePage ?? (missedCodes.length > 0 ? 3 : 2)) : annotation.stage === "missed" ? 3 : 2;
+  const missedReviewed = missedCodes.filter(c => ["confirmed", "dropped"].includes(annotation.missed_reviews?.[c.key])).length;
 
   const processQueue = useCallback(async () => {
     if (processing.current || stopped.current) return;
@@ -112,7 +118,18 @@ export function AnnotationEditor({ detail, codes, initialWorkbookSynced, onBusy,
   }
   function review(code: string, decision: "accepted" | "rejected") {
     const next = { ...annotation.ai_reviews, [code]: decision };
+    setCompletePage(null);
     enqueue("review_ai", { ai_reviews: next }, { ai_reviews: next, stage: "verify", completed_at: null });
+  }
+  function reviewMissed(code: string, decision: "confirmed" | "dropped") {
+    const next = { ...annotation.missed_reviews, [code]: decision };
+    setCompletePage(null);
+    enqueue("review_missed", { missed_reviews: next }, { missed_reviews: next, stage: "missed", completed_at: null });
+  }
+  function goTo(action: "start_missed" | "back_to_ai" | "complete") {
+    setCompletePage(null);
+    setTransitioning(true);
+    enqueue(action, {});
   }
   async function retrySync() {
     setSyncBusy(true); setSyncError("");
@@ -183,8 +200,7 @@ export function AnnotationEditor({ detail, codes, initialWorkbookSynced, onBusy,
             <button className="primary" disabled={disabled || pending > 0 || (!annotation.selected_codes.length && !annotation.no_codes)} onClick={confirmIndependent}>{revealedBefore ? "Confirm codes & return to verification" : "Confirm codes & reveal AI"}</button>
           </div>
         </> : <>
-          <h2>{complete ? "Verification complete" : "2. Verify AI annotations"}</h2>
-          <p className="instructions">Accept or reject each AI subtheme you did not choose yourself. AI subthemes that match your own choices are agreed automatically.</p>
+          {complete && <h2>Verification complete</h2>}
           <div className="your-codes-row">
             <details className="independent-codes">
               <summary>Your codes ({annotation.selected_codes.length})</summary>
@@ -192,6 +208,9 @@ export function AnnotationEditor({ detail, codes, initialWorkbookSynced, onBusy,
             </details>
             <button type="button" disabled={disabled || pending > 0} onClick={editCodes}>Edit my codes</button>
           </div>
+          {page === 2 && <>
+          {complete ? <h3>2. AI annotations</h3> : <h2>2. Verify AI annotations</h2>}
+          <p className="instructions">Accept or reject each AI subtheme you did not choose yourself. AI subthemes that match your own choices are agreed automatically.</p>
           <p className="review-count">{reviewed} / {toReview.length} AI subthemes reviewed{agreedCodes.length > 0 && ` · ${agreedCodes.length} agreed automatically`}</p>
           <div className="ai-code-list">
             {agreedCodes.length > 0 && <details className="agreed-codes">
@@ -211,8 +230,40 @@ export function AnnotationEditor({ detail, codes, initialWorkbookSynced, onBusy,
             {aiSelected.length === 0 && <p>The AI marked no subthemes for this post.</p>}
             {aiSelected.length > 0 && toReview.length === 0 && <p>All AI subthemes match your own choices. Nothing to review.</p>}
           </div>
+          </>}
+          {page === 3 && <>
+            {complete ? <h3>3. Your codes the AI did not mark</h3> : <h2>3. Verify your codes the AI did not mark</h2>}
+            <p className="instructions">You selected these subthemes, but the AI did not. Re-read the post and confirm each one if it applies, or drop it if it does not.</p>
+            <p className="review-count">{missedReviewed} / {missedCodes.length} of your subthemes reviewed</p>
+            <div className="ai-code-list">
+              {missedCodes.map(code => {
+                const parent = taxonomy.parentOf.get(code.key);
+                const theme = parent ? codes.find(c => c.key === parent) : undefined;
+                return <div key={code.key} className="ai-review-row">
+                  <p className="help-text">{code.group}{theme ? ` · Theme: ${theme.label}` : ""}</p>
+                  <p><span className="code-kind">Subtheme</span>{taxonomy.shortLabel(code)}</p>
+                  <div className="decision-buttons">
+                    <button disabled={disabled} aria-label={`Confirm ${code.label}`} aria-pressed={annotation.missed_reviews?.[code.key] === "confirmed"} onClick={() => reviewMissed(code.key, "confirmed")}>Confirm</button>
+                    <button disabled={disabled} aria-label={`Drop ${code.label}`} aria-pressed={annotation.missed_reviews?.[code.key] === "dropped"} onClick={() => reviewMissed(code.key, "dropped")}>Drop</button>
+                  </div>
+                </div>;
+              })}
+            </div>
+          </>}
           <div className="form-actions">
-            {complete ? hasNext ? <button className="primary" disabled={pending > 0 || disabled} onClick={onNext}>Next unfinished post</button> : <p>All posts are complete.</p> : <button className="primary" disabled={disabled || pending > 0 || reviewed !== toReview.length} onClick={() => { setTransitioning(true); enqueue("complete", {}); }}>Complete verification</button>}
+            {complete ? <>
+                {missedCodes.length > 0 && (page === 3
+                  ? <button type="button" disabled={disabled || pending > 0} onClick={() => setCompletePage(2)}>Back to step 2</button>
+                  : <button type="button" disabled={disabled || pending > 0} onClick={() => setCompletePage(3)}>Go to step 3</button>)}
+                {hasNext ? <button className="primary" disabled={pending > 0 || disabled} onClick={onNext}>Next unfinished post</button> : <p>All posts are complete.</p>}
+              </>
+              : annotation.stage === "missed" ? <>
+                <button type="button" disabled={disabled || pending > 0} onClick={() => goTo("back_to_ai")}>Back to step 2</button>
+                <button className="primary" disabled={disabled || pending > 0 || missedReviewed !== missedCodes.length} onClick={() => goTo("complete")}>Complete verification</button>
+              </>
+              : missedCodes.length > 0
+                ? <button className="primary" disabled={disabled || pending > 0 || reviewed !== toReview.length} onClick={() => goTo("start_missed")}>Continue to step 3</button>
+                : <button className="primary" disabled={disabled || pending > 0 || reviewed !== toReview.length} onClick={() => goTo("complete")}>Complete verification</button>}
           </div>
         </>}
       </section>

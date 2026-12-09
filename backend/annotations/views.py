@@ -68,12 +68,32 @@ def merged_reviews(annotation, record, reviews):
     return {**manual, **agreed}
 
 
+def ai_review_done(annotation, record):
+    return set(merged_reviews(annotation, record, annotation.ai_reviews)) == set(reviewable_ai_codes(record))
+
+
+def missed_codes(annotation, record):
+    """Step 3: subthemes the rater chose that the AI did not mark. AI theme codes are not verified."""
+    detailed = set(Code.objects.filter(kind="detailed").values_list("key", flat=True))
+    return [code for code in annotation.selected_codes if code in detailed and code not in record.ai_codes]
+
+
+def merged_missed_reviews(annotation, record, reviews):
+    """Keep decisions only for codes that are still missed, so edits never leave stale decisions."""
+    missed = set(missed_codes(annotation, record))
+    return {k: v for k, v in reviews.items() if k in missed and v in ("confirmed", "dropped")}
+
+
+def missed_review_done(annotation, record):
+    return set(merged_missed_reviews(annotation, record, annotation.missed_reviews)) == set(missed_codes(annotation, record))
+
+
 def annotation_json(annotation):
     if annotation is None:
-        return {"selected_codes": [], "no_codes": False, "ai_reviews": {}, "notes": "", "stage": "annotate",
+        return {"selected_codes": [], "no_codes": False, "ai_reviews": {}, "missed_reviews": {}, "notes": "", "stage": "annotate",
                 "revision": 0, "updated_at": None, "independent_confirmed_at": None, "completed_at": None}
     return {name: (value.isoformat() if hasattr(value, "isoformat") else value)
-            for name in ("selected_codes", "no_codes", "ai_reviews", "notes", "stage", "revision",
+            for name in ("selected_codes", "no_codes", "ai_reviews", "missed_reviews", "notes", "stage", "revision",
                          "updated_at", "independent_confirmed_at", "completed_at")
             for value in [getattr(annotation, name)]}
 
@@ -191,7 +211,8 @@ def save_annotation(request, record_id):
     except ValueError as exception:
         return error(str(exception))
     action = data.get("action")
-    if action not in {"select_codes", "confirm_independent", "edit_codes", "review_ai", "save_notes", "complete"}:
+    if action not in {"select_codes", "confirm_independent", "edit_codes", "review_ai", "start_missed",
+                      "review_missed", "back_to_ai", "save_notes", "complete"}:
         return error("Unknown annotation action.")
     if type(data.get("revision")) is not int or data["revision"] < 0:
         return error("A valid annotation revision is required.")
@@ -249,6 +270,7 @@ def save_annotation(request, record_id):
                     annotation.blind_no_codes = annotation.no_codes
                 # After an edit, earlier decisions for still-unmatched codes are kept.
                 annotation.ai_reviews = merged_reviews(annotation, record, annotation.ai_reviews)
+                annotation.missed_reviews = merged_missed_reviews(annotation, record, annotation.missed_reviews)
                 annotation.stage = "verify"
             elif action == "edit_codes":
                 if not annotation.independent_confirmed_at or annotation.stage == "annotate":
@@ -270,6 +292,31 @@ def save_annotation(request, record_id):
                 annotation.ai_reviews = merged_reviews(annotation, record, reviews)
                 annotation.stage = "verify"
                 annotation.completed_at = None
+            elif action == "start_missed":
+                if annotation.stage != "verify":
+                    return error("Finish verifying the AI annotations first.")
+                if not ai_review_done(annotation, record):
+                    return error("Accept or reject every AI-positive subtheme before continuing.")
+                if not missed_codes(annotation, record):
+                    return error("None of your subthemes are missing from the AI annotations.")
+                annotation.ai_reviews = merged_reviews(annotation, record, annotation.ai_reviews)
+                annotation.stage = "missed"
+            elif action == "back_to_ai":
+                if annotation.stage != "missed":
+                    return error("You are not reviewing your own subthemes.")
+                annotation.stage = "verify"
+            elif action == "review_missed":
+                if annotation.stage not in ("missed", "complete"):
+                    return error("Verify the AI annotations before reviewing your own subthemes.")
+                reviews = data.get("missed_reviews")
+                missed = set(missed_codes(annotation, record))
+                if not isinstance(reviews, dict) or set(reviews) - missed:
+                    return error("Review only your subthemes that the AI did not mark.")
+                if any(value not in ("confirmed", "dropped") for value in reviews.values()):
+                    return error("Each of your subthemes must be confirmed or dropped.")
+                annotation.missed_reviews = merged_missed_reviews(annotation, record, reviews)
+                annotation.stage = "missed"
+                annotation.completed_at = None
             elif action == "save_notes":
                 if not isinstance(data.get("notes"), str) or len(data["notes"]) > 10000:
                     return error("Notes must be text with at most 10,000 characters.")
@@ -281,6 +328,9 @@ def save_annotation(request, record_id):
                 annotation.ai_reviews = merged_reviews(annotation, record, annotation.ai_reviews)
                 if set(annotation.ai_reviews) != set(reviewable_ai_codes(record)):
                     return error("Accept or reject every AI-positive subtheme before completing this post.")
+                annotation.missed_reviews = merged_missed_reviews(annotation, record, annotation.missed_reviews)
+                if not missed_review_done(annotation, record):
+                    return error("Confirm or drop each of your subthemes the AI did not mark before completing this post.")
                 annotation.stage = "complete"
                 annotation.completed_at = timezone.now()
             annotation.revision += 1

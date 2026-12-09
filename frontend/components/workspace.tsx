@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type Project, type User, type Detail, type RecordSummary } from "@/lib/api";
 import { AnnotationEditor } from "./editor";
 
-const statusLabels = { not_started: "Not started", annotate: "In progress", verify: "AI review", complete: "Complete" };
+const statusLabels = { not_started: "Not started", annotate: "In progress", verify: "AI review", missed: "Your codes review", complete: "Complete" };
 
 export function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [project, setProject] = useState<Project | null>(null);

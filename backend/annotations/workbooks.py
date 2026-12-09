@@ -33,7 +33,8 @@ def review_outcome(annotation, code_key):
     """"AI corrections" cell value, comparing the rater's independent choice with the AI label.
 
     agreed   – AI marked 1 and the rater chose the code independently
-    missed   – the rater chose the code but the AI marked 0
+    missed   – the rater chose the code but the AI marked 0, with no step 3 decision (yet, or a theme code)
+    missed-confirmed / missed-dropped – the rater's step 3 decision on a missed subtheme
     rejected – AI marked 1 and the rater rejected it during verification
     accepted – AI marked 1, the rater had not chosen it, and accepted it during verification
     blank    – neither marked it, the AI code awaits review, or the AI labels are not yet revealed
@@ -45,10 +46,21 @@ def review_outcome(annotation, code_key):
     if ai_yes and human_yes:
         return "agreed"
     if human_yes:
-        return "missed"
+        decision = annotation.missed_reviews.get(code_key)
+        return f"missed-{decision}" if decision in ("confirmed", "dropped") else "missed"
     if ai_yes:
         return annotation.ai_reviews.get(code_key, "")
     return ""
+
+
+def final_value(annotation, code_key):
+    """"Final annotations" cell: 1/0 for the rater's selection, or "dropped" when the rater
+    dropped their own code in step 3 (the AI did not mark it)."""
+    if code_key not in annotation.selected_codes:
+        return 0
+    if annotation.missed_reviews.get(code_key) == "dropped" and code_key not in annotation.record.ai_codes:
+        return "dropped"
+    return 1
 
 
 def was_edited_after_ai(annotation):
@@ -78,8 +90,8 @@ def style_sheet(sheet, freeze):
 def build_workbook(user=None):
     """Four tabs, one row per rater and post; code columns use the input workbook headers (E–AV order).
 
-    1. Final annotations  – the rater's current code selection (1/0)
-    2. AI corrections     – agreed / missed / rejected / accepted per code (see review_outcome)
+    1. Final annotations  – the rater's current code selection (1/0, or "dropped" if dropped in step 3)
+    2. AI corrections     – agreed / missed(-confirmed/-dropped) / rejected / accepted per code (see review_outcome)
     3. Before AI reveal   – the blind selection as first confirmed, before AI labels were shown (1/0)
     4. Interaction log    – every saved action with a JSON snapshot
     Tabs 2 and 3 only list posts whose codes have been confirmed, so no AI label leaks before the reveal.
@@ -106,7 +118,7 @@ def build_workbook(user=None):
     for a in annotations:
         safe_append(final, [*post_columns(a), a.stage, int(a.no_codes), was_edited_after_ai(a),
                             timestamp(a.completed_at), timestamp(a.updated_at), a.notes,
-                            *[int(code.key in a.selected_codes) for code in codes]])
+                            *[final_value(a, code.key) for code in codes]])
     style_sheet(final, "L2")
 
     corrections = workbook.create_sheet("AI corrections")

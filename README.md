@@ -23,7 +23,8 @@ The development script runs Django on `127.0.0.1:8000` and Next.js on `127.0.0.1
 2. Read the post’s title and complete text. Codes are organized as research question → theme → subtheme. Check each applicable theme, then the subthemes that apply under it; checking a subtheme also checks its theme. **All / None**, **Show subthemes**, search, and **Clear all** speed up selection. A theme left without any subtheme is flagged before confirming. An explicit **No applicable codes** choice handles posts with no matching code.
 3. Confirm the choices. Django records them as the blind (pre-AI) selection and then reveals the codes marked `1` by the AI. The API and personal downloads withhold AI labels for posts that have not been confirmed.
 4. Verify **AI-positive subthemes** only; AI theme codes are not verified. Subthemes the rater also chose are agreed automatically, and the rest need Accept or Reject.
-5. Complete verification and continue to the next unfinished post. **Edit my codes** reopens step 1 after the reveal; the blind selection is kept unchanged, and earlier AI decisions carry over.
+5. **Step 3: verify your own codes the AI did not mark.** Each subtheme the rater chose but the AI marked `0` is shown with its research question and theme; the rater chooses **Confirm** or **Drop**. Step 3 appears only when there is at least one such subtheme (theme codes are not reviewed). **Back to step 2** returns to the AI decisions.
+6. Complete verification and continue to the next unfinished post. **Edit my codes** reopens step 1 after the reveal; the blind selection is kept unchanged, and earlier AI and step 3 decisions carry over for codes that still apply.
 
 Use the post dropdown or Previous/Next buttons to move between posts. The screen shows completion counts and the current save status.
 
@@ -48,8 +49,8 @@ docker compose -p annotation2 exec -T backend python manage.py create_rater --em
 
 The workbook has four tabs, one row per rater and post. Code columns use the original E–AV headers in the same order.
 
-1. **Final annotations**: the rater’s current selection (`1`/`0`), with stage, `edited_after_ai`, timestamps, and notes.
-2. **AI corrections**: per code, `agreed` (AI 1, rater chose it), `missed` (rater chose it, AI 0), `rejected` (AI 1, rater rejected it), `accepted` (AI 1, rater had not chosen it but accepted it), or blank.
+1. **Final annotations**: the rater’s current selection (`1`/`0`; a subtheme the rater dropped in step 3 shows `dropped`), with stage, `edited_after_ai`, timestamps, and notes.
+2. **AI corrections**: per code, `agreed` (AI 1, rater chose it), `missed-confirmed` / `missed-dropped` (rater chose it, AI 0, and the rater's step 3 decision), `missed` (rater chose it, AI 0, no step 3 decision yet or a theme code), `rejected` (AI 1, rater rejected it), `accepted` (AI 1, rater had not chosen it but accepted it), or blank.
 3. **Before AI reveal**: the blind selection as first confirmed (`1`/`0`).
 4. **Interaction log**: timestamped JSON snapshots of every saved action.
 

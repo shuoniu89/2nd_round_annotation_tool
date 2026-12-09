@@ -41,6 +41,8 @@ class Annotation(models.Model):
     selected_codes = models.JSONField(default=list)
     no_codes = models.BooleanField(default=False)
     ai_reviews = models.JSONField(default=dict)
+    # Step 3: the rater's decision ("confirmed"/"dropped") on each subtheme they chose that the AI did not.
+    missed_reviews = models.JSONField(default=dict)
     # The rater's first confirmed choices, made before seeing any AI label. Later edits
     # (allowed after the reveal) change selected_codes but never this blind record.
     blind_selected_codes = models.JSONField(null=True, blank=True)
