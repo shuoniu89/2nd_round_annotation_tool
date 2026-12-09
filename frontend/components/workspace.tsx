@@ -82,7 +82,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
       <label htmlFor="post-select">Post</label>
       <select id="post-select" value={activeId ?? ""} disabled={busy || !records.length} onChange={e => openRecord(Number(e.target.value))}>
         {!records.length && <option value="">Loading…</option>}
-        {records.map((record, index) => <option key={record.id} value={record.id}>{index + 1}. {record.title} — {statusLabels[record.stage]}</option>)}
+        {records.map((record, index) => <option key={record.id} value={record.id}>{`${index + 1}. ${record.title}${record.stage === "complete" ? "" : ` — ${statusLabels[record.stage]}`}`}</option>)}
       </select>
       <button disabled={busy || activeIndex <= 0} onClick={() => openRecord(records[activeIndex - 1].id)}>Previous post</button>
       <button disabled={busy || activeIndex < 0 || activeIndex >= records.length - 1} onClick={() => openRecord(records[activeIndex + 1].id)}>Next post</button>
